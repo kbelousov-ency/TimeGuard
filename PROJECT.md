@@ -192,6 +192,9 @@ Interactive — чтение/запись. Служба (session 0) шлёт с�
   «Управление временем» с пресетами и полем лимита, «Код управления», «Настройка клиента», подвал).
   Кнопка «История приложений» открывает `HistoryWindow` и запрашивает журнал клиента по имени или IP.
   «Онлайн-управление» запускает сервер запросов на TCP `38766`, показывает запросы времени и даёт approve/reject.
+  Для настройки ночного режима окно читает `curfewEnabled`, `curfewStartHour` и `curfewEndHour` из ответа
+  `status`. Подписанная команда `setCurfew` передаёт все три поля. Служба сохраняет расписание в `config.dat`
+  и сразу пересчитывает режим по местному времени клиента.
   При одобрении родитель сам отправляет подписанную `add` на `/timeguard/control` клиента (`ParentOnlineServer.ResolveAsync`
   → `AddOnClientAsync`); клиенту уходит `Accepted=true`, только если клиент подтвердил добавление (§14.3).
   Автообнаружение (`ParentOnlineServer`): два независимых цикла — маяк раз в 5 с и постоянный приём ответов
@@ -350,7 +353,7 @@ ClientSettingsWindow меняет мастер-пароль выбранной �
 
 | Порт | Кто слушает | Назначение |
 |---|---|---|
-| TCP `38765` | служба на клиенте (`HistoryServer`) | `GET/POST /timeguard/history` (журнал, `?limit=1..500`), `POST /timeguard/control` (`status`/`add`/`reset`) |
+| TCP `38765` | служба на клиенте (`HistoryServer`) | `GET/POST /timeguard/history` (журнал, `?limit=1..500`), `POST /timeguard/control` (`status`/`add`/`reset`/`setCurfew`) |
 | TCP `38766` | приложение родителя (`ParentOnlineServer`) | `POST /timeguard/request-time` — запрос времени от клиента |
 | UDP `38767` | оба (клиент — `ParentDiscoveryListener`, родитель — `ParentOnlineServer`) | подписанные маяки обнаружения |
 

@@ -40,7 +40,7 @@ public sealed class MainWindow : Window
     private readonly ParentStore _store;
     private ParentConfig _cfg;
     private TimeGuardCodec _codec;
-    private readonly ParentOnlineServer _onlineServer;
+    private ParentOnlineServer _onlineServer;
 
     private int _minutes = 30;
     private TextBox _minutesBox = null!;
@@ -52,13 +52,7 @@ public sealed class MainWindow : Window
         _store = store;
         _cfg = cfg;
         _codec = new TimeGuardCodec(Convert.FromBase64String(cfg.SecretBase64), cfg.ClientMachineId);
-        _onlineServer = new ParentOnlineServer(cfg);
-        _onlineServer.Start();
-        _onlineServer.ClientDiscovered += host => Dispatcher.Invoke(() =>
-        {
-            _cfg.ClientHost = host;
-            _store.Save(_cfg);
-        });
+        _onlineServer = StartOnlineServer(cfg);
         Closed += async (_, _) => await _onlineServer.DisposeAsync();
 
         Title = "TimeGuard — родитель";
@@ -72,6 +66,36 @@ public sealed class MainWindow : Window
         TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
 
         BuildView();
+    }
+
+    private ParentOnlineServer StartOnlineServer(ParentConfig profile)
+    {
+        var server = new ParentOnlineServer(profile);
+        server.ClientDiscovered += host => Dispatcher.InvokeAsync(() =>
+        {
+            if (!ReferenceEquals(_cfg, profile) || profile.ClientHost == host) return;
+            profile.ClientHost = host;
+            _store.Save(profile);
+        });
+        server.Start();
+        return server;
+    }
+
+    private async Task SelectClientAsync(ParentConfig profile)
+    {
+        if (ReferenceEquals(profile, _cfg)) return;
+        IsEnabled = false;
+        try
+        {
+            _store.Save(profile);
+            _cfg = profile;
+            await _onlineServer.DisposeAsync();
+            if (!IsLoaded) return;
+            _onlineServer = StartOnlineServer(profile);
+            _codec = new TimeGuardCodec(Convert.FromBase64String(profile.SecretBase64), profile.ClientMachineId);
+            BuildView();
+        }
+        finally { IsEnabled = true; }
     }
 
     private void BuildView()
@@ -155,24 +179,18 @@ public sealed class MainWindow : Window
         foreach (var client in _store.Clients)
         {
             var item = new MenuItem { Header = client.ClientLabel, IsCheckable = true, IsChecked = client.ClientMachineId == _cfg.ClientMachineId };
-            item.Click += (_, _) =>
-            {
-                _store.Save(client); _cfg = client;
-                _codec = new TimeGuardCodec(Convert.FromBase64String(client.SecretBase64), client.ClientMachineId);
-                BuildView();
-            };
+            item.Click += async (_, _) => await SelectClientAsync(client);
             menu.Items.Add(item);
         }
         select.Click += (_, _) => { menu.PlacementTarget = select; menu.Placement = PlacementMode.Bottom; menu.IsOpen = true; };
         info.Children.Add(select);
         var add = new MenuItem { Header = "+ Добавить клиента" };
-        add.Click += (_, _) =>
+        add.Click += async (_, _) =>
         {
             var setup = new SetupWindow(_store) { Owner = this };
             if (setup.ShowDialog() == true && setup.Result is ParentConfig next)
             {
-                _cfg = next; _codec = new TimeGuardCodec(Convert.FromBase64String(next.SecretBase64), next.ClientMachineId);
-                BuildView();
+                await SelectClientAsync(next);
             }
         };
         menu.Items.Add(new Separator());

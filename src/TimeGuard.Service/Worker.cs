@@ -359,15 +359,12 @@ public sealed class Worker(
 
     private static OnlineControlResult HandleOnlineCommand(GuardEngine engine, OnlineControlCommand command)
     {
-        if (command.Action == "status")
-        {
-            GuardStatus current = engine.Status;
-            return new OnlineControlResult { Accepted = true, Message = "Статус получен.", RemainingSeconds = current.RemainingSeconds, IsLocked = current.IsLocked };
-        }
         SubmitResult result = command.Action switch
         {
+            "status" => new SubmitResult(true, "Статус получен.", 0),
             "add" => engine.AddMinutes(command.Minutes),
             "reset" => Reset(engine),
+            "setCurfew" => engine.SetCurfew(command.CurfewEnabled, command.CurfewStartHour, command.CurfewEndHour),
             _ => new SubmitResult(false, "Неизвестная онлайн-команда.", 0),
         };
         GuardStatus status = engine.Status;
@@ -377,6 +374,9 @@ public sealed class Worker(
             Message = result.Message,
             RemainingSeconds = status.RemainingSeconds,
             IsLocked = status.IsLocked,
+            CurfewEnabled = status.CurfewEnabled,
+            CurfewStartHour = status.CurfewStartHour,
+            CurfewEndHour = status.CurfewEndHour,
         };
     }
 

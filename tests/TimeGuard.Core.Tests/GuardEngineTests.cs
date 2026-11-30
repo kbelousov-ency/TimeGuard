@@ -11,6 +11,13 @@ internal sealed class FakeStore : IGuardStore
     public FakeStore(GuardState initial) => _state = initial;
     public GuardState LoadState() => _state;
     public void SaveState(GuardState state) => _state = state;
+    public (bool Enabled, int Start, int End)? SavedCurfew { get; private set; }
+    public bool FailCurfewSave { get; set; }
+    public void SaveCurfew(bool enabled, int startHour, int endHour)
+    {
+        if (FailCurfewSave) throw new IOException("Simulated write failure");
+        SavedCurfew = (enabled, startHour, endHour);
+    }
 }
 
 /// <summary>Управляемые часы для детерминированных тестов времени.</summary>
@@ -28,7 +35,7 @@ public class GuardEngineTests
 
     // localHour фиксирует локальное время (для проверок дня/ночи). 12 = день.
     private static (GuardEngine engine, TimeGuardCodec parent, FakeClock clock) Build(
-        long remaining, int localHour = 12)
+        long remaining, int localHour = 12, FakeStore? store = null)
     {
         byte[] secret = RandomNumberGenerator.GetBytes(32);
         var (hash, salt) = MasterPassword.Create("master-pass");
@@ -39,7 +46,7 @@ public class GuardEngineTests
             MasterHashBase64 = hash,
             MasterSaltBase64 = salt,
         };
-        var store = new FakeStore(new GuardState { RemainingSeconds = remaining });
+        store ??= new FakeStore(new GuardState { RemainingSeconds = remaining });
         var clock = new FakeClock(T0);
         var engine = new GuardEngine(
             store, cfg, store.LoadState(), clock.Get, () => new DateTime(2026, 1, 1, localHour, 0, 0));
@@ -204,6 +211,69 @@ public class GuardEngineTests
     }
 
     // --- ночной запрет (комендантский час) ---
+
+    [Theory]
+    [InlineData(22, 7, 22, true)]
+    [InlineData(22, 7, 0, true)]
+    [InlineData(22, 7, 7, false)]
+    [InlineData(10, 15, 10, true)]
+    [InlineData(10, 15, 15, false)]
+    public void Updated_schedule_is_saved_and_applies_to_codes_immediately(int start, int end, int hour, bool night)
+    {
+        var store = new FakeStore(new GuardState { RemainingSeconds = 240 });
+        var (engine, parent, clock) = Build(240, hour, store);
+
+        Assert.True(engine.SetCurfew(true, start, end).Accepted);
+        Assert.Equal((true, start, end), store.SavedCurfew);
+        GuardStatus status = engine.Status;
+        Assert.Equal((true, start, end, night, 240L),
+            (status.CurfewEnabled, status.CurfewStartHour, status.CurfewEndHour, status.Night, status.RemainingSeconds));
+        Assert.Equal(!night, engine.SubmitCode(parent.Generate(5, clock.Now)).Accepted);
+    }
+
+    [Theory]
+    [InlineData(null, 0, 8)]
+    [InlineData(true, null, 8)]
+    [InlineData(false, 22, null)]
+    [InlineData(true, -1, 8)]
+    [InlineData(false, 22, 24)]
+    [InlineData(true, 7, 7)]
+    public void Invalid_schedule_leaves_client_unchanged(bool? enabled, int? start, int? end)
+    {
+        var store = new FakeStore(new GuardState());
+        var (engine, _, _) = Build(0, store: store);
+        GuardStatus before = engine.Status;
+        Assert.False(engine.SetCurfew(enabled, start, end).Accepted);
+        Assert.Equal(before, engine.Status);
+        Assert.Null(store.SavedCurfew);
+    }
+
+    [Fact]
+    public void Disabling_curfew_ends_current_master_override_without_changing_the_balance()
+    {
+        var (engine, _, _) = Build(180, localHour: 23);
+        Assert.True(engine.SubmitMaster("master-pass").Accepted);
+        Assert.True(engine.SetCurfew(true, 22, 8).Accepted);
+        Assert.True(engine.Status.CurfewOverridden);
+        Assert.True(engine.SetCurfew(false, 22, 8).Accepted);
+        Assert.False(engine.Status.CurfewEnabled);
+        Assert.False(engine.Status.Night);
+        Assert.Equal(180, engine.Status.RemainingSeconds);
+        Assert.True(engine.SetCurfew(true, 22, 8).Accepted);
+        Assert.False(engine.Status.CurfewOverridden);
+        Assert.Equal(179, engine.Tick(1, true).Status.RemainingSeconds);
+    }
+
+    [Fact]
+    public void Unwritable_schedule_does_not_change_active_rules_or_master_override()
+    {
+        var store = new FakeStore(new GuardState()) { FailCurfewSave = true };
+        var (engine, _, _) = Build(0, 23, store);
+        Assert.True(engine.SubmitMaster("master-pass").Accepted);
+        GuardStatus before = engine.Status;
+        Assert.False(engine.SetCurfew(false, 10, 12).Accepted);
+        Assert.Equal(before, engine.Status);
+    }
 
     [Fact]
     public void At_night_screen_stays_unlocked_while_time_left()

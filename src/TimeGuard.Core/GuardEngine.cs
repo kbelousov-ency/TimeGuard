@@ -1,6 +1,6 @@
 namespace TimeGuard.Core;
 
-public readonly record struct GuardStatus(long RemainingSeconds, bool IsLocked, bool Night, int CurfewStartHour = 21, int CurfewEndHour = 9, bool CurfewOverridden = false);
+public readonly record struct GuardStatus(long RemainingSeconds, bool IsLocked, bool Night, int CurfewStartHour = 21, int CurfewEndHour = 9, bool CurfewOverridden = false, bool CurfewEnabled = true);
 
 public readonly record struct SubmitResult(bool Accepted, string Message, int AddedMinutes);
 
@@ -186,6 +186,50 @@ public sealed class GuardEngine
         }
     }
 
+    public SubmitResult SetCurfew(bool? enabled, int? startHour, int? endHour)
+    {
+        if (enabled is not bool on || startHour is not int start || endHour is not int end ||
+            start is < 0 or > 23 || end is < 0 or > 23)
+        {
+            return new SubmitResult(false, "Укажите состояние ночного режима и оба часа в диапазоне от 0 до 23.", 0);
+        }
+        if (on && start == end)
+        {
+            return new SubmitResult(false, "Выберите разные часы начала и окончания ночного режима.", 0);
+        }
+
+        lock (_gate)
+        {
+            try
+            {
+                _store.SaveCurfew(on, start, end);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            {
+                return new SubmitResult(false, "Не удалось сохранить расписание на компьютере ребёнка.", 0);
+            }
+            // Разрешение мастера действует лишь пока продолжается та же ночь.
+            bool hadOverride = _state.CurfewOverridden;
+            RefreshCurfew();
+            _config.CurfewEnabled = on;
+            _config.CurfewStartHour = start;
+            _config.CurfewEndHour = end;
+            RefreshCurfew();
+            if (hadOverride && !_state.CurfewOverridden)
+            {
+                try { _store.SaveState(_state); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+                {
+                    // Служба повторит запись состояния в очередном периодическом сохранении.
+                    return new SubmitResult(true, "Расписание сохранено. Не удалось записать окончание мастер-доступа.", 0);
+                }
+            }
+            return new SubmitResult(true, on
+                ? $"Ночной режим установлен с {start:D2}:00 до {end:D2}:00."
+                : "Ночной режим выключен.", 0);
+        }
+    }
+
     public void Persist()
     {
         lock (_gate)
@@ -209,7 +253,7 @@ public sealed class GuardEngine
 
     private GuardStatus BuildStatus() =>
         new(Math.Max(0, _state.RemainingSeconds), IsLocked(), IsCurfewNow(), _config.CurfewStartHour, _config.CurfewEndHour,
-            IsCurfewOverriddenNow());
+            IsCurfewOverriddenNow(), _config.CurfewEnabled);
 
     private bool IsLocked() => !IsCurfewOverriddenNow() && _state.RemainingSeconds <= 0;
 

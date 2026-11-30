@@ -20,6 +20,7 @@ if (args.Length >= 2 && args[0] == "--import")
             return 2;
         }
         var store = new StateStore();
+        using var configLock = store.LockConfigForUpdate();
         var existing = store.LoadConfig();
         if (existing is not null)
         {
@@ -49,6 +50,7 @@ if (args.Length >= 2 && args[0] == "--set-user")
     try
     {
         var store = new StateStore();
+        using var configLock = store.LockConfigForUpdate();
         GuardConfig? cfg = store.LoadConfig();
         if (cfg is null)
         {
@@ -73,6 +75,7 @@ if (args.Length >= 3 && args[0] == "--set-curfew")
     try
     {
         var store = new StateStore();
+        using var configLock = store.LockConfigForUpdate();
         GuardConfig? cfg = store.LoadConfig();
         if (cfg is null)
         {

@@ -4,6 +4,9 @@ public sealed class OnlineControlCommand
 {
     public string Action { get; set; } = string.Empty;
     public int Minutes { get; set; }
+    public bool? CurfewEnabled { get; set; }
+    public int? CurfewStartHour { get; set; }
+    public int? CurfewEndHour { get; set; }
 }
 
 public sealed class OnlineControlResult
@@ -12,6 +15,9 @@ public sealed class OnlineControlResult
     public string Message { get; set; } = string.Empty;
     public long RemainingSeconds { get; set; }
     public bool IsLocked { get; set; }
+    public bool? CurfewEnabled { get; set; }
+    public int? CurfewStartHour { get; set; }
+    public int? CurfewEndHour { get; set; }
 }
 
 public sealed class OnlineTimeRequest

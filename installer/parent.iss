@@ -1,4 +1,4 @@
-﻿#define Version "1.2.6"
+﻿#define Version "1.2.7"
 [Setup]
 SetupIconFile=..\assets\app.ico
 AppId=TimeGuard.Parent

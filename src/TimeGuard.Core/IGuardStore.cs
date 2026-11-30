@@ -5,4 +5,5 @@ public interface IGuardStore
 {
     GuardState LoadState();
     void SaveState(GuardState state);
+    void SaveCurfew(bool enabled, int startHour, int endHour);
 }

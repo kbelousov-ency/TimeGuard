@@ -52,6 +52,22 @@ public sealed class StateStore : IGuardStore
         }
     }
 
+    // Служба и административные команды редактируют config.dat в разных процессах.
+    // Удерживаем файл до конца операции чтения, изменения и атомарной замены.
+    internal FileStream LockConfigForUpdate() =>
+        new(_configPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None,
+            bufferSize: 1, FileOptions.DeleteOnClose);
+
+    public void SaveCurfew(bool enabled, int startHour, int endHour)
+    {
+        using var configLock = LockConfigForUpdate();
+        GuardConfig config = LoadConfig() ?? throw new IOException("Не удалось прочитать конфигурацию клиента.");
+        config.CurfewEnabled = enabled;
+        config.CurfewStartHour = startHour;
+        config.CurfewEndHour = endHour;
+        SaveConfig(config);
+    }
+
     public GuardState LoadState()
     {
         lock (_gate)

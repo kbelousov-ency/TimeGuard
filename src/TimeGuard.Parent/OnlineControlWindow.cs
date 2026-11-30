@@ -14,6 +14,19 @@ public sealed class OnlineControlWindow : Window
     private readonly TextBox _host;
     private readonly TextBlock _status;
     private readonly TextBlock _timer;
+    private readonly UniformGrid _commands = new() { Columns = 4, Margin = new Thickness(0, 0, 0, 10) };
+    private readonly CheckBox _curfewEnabled = new() { Content = "Включён", VerticalAlignment = VerticalAlignment.Center };
+    private readonly ComboBox _startHour = HourPicker("Начало ночного режима");
+    private readonly ComboBox _endHour = HourPicker("Окончание ночного режима");
+    private readonly Button _saveCurfew;
+    private readonly TextBlock _curfewHint = new() { Foreground = Brushes.SlateGray, TextWrapping = TextWrapping.Wrap };
+    private (bool Enabled, int Start, int End)? _clientCurfew;
+    private bool _busy;
+    private bool _closed;
+
+    private (bool Enabled, int Start, int End) EditedCurfew =>
+        (_curfewEnabled.IsChecked == true, _startHour.SelectedIndex, _endHour.SelectedIndex);
+    private bool HasCurfewEdits => _clientCurfew.HasValue && _clientCurfew.Value != EditedCurfew;
 
     public OnlineControlWindow(ParentStore store, ParentConfig config, ParentOnlineServer server)
     {
@@ -22,6 +35,7 @@ public sealed class OnlineControlWindow : Window
         _server = server;
         Title = $"Онлайн-управление — {config.ClientLabel}";
         Width = 560;
+        MaxHeight = SystemParameters.WorkArea.Height;
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = Brushes.White;
@@ -31,18 +45,40 @@ public sealed class OnlineControlWindow : Window
         panel.Children.Add(new TextBlock { Text = "Онлайн-управление клиентом", FontSize = 25, FontWeight = FontWeights.Bold });
         panel.Children.Add(new TextBlock { Text = "Команды работают даже при заблокированном экране клиента.", Margin = new Thickness(0, 6, 0, 16), Foreground = Brushes.SlateGray, TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(new TextBlock { Text = "Имя или IP компьютера ребёнка", Margin = new Thickness(0, 0, 0, 5) });
-        _host = new TextBox { Text = config.ClientHost, FontSize = 17, Padding = new Thickness(8), IsReadOnly = true, ToolTip = "Адрес определяется автоматически в локальной сети" };
+        _host = new TextBox
+        {
+            Text = config.ClientHost, FontSize = 17, Padding = new Thickness(8),
+            ToolTip = "Заполняется автоматически, когда компьютер ребёнка найден в локальной сети. Можно ввести вручную: IP или имя ПК.",
+        };
         panel.Children.Add(_host);
 
         _timer = new TextBlock { Text = "Статус ещё не запрошен", FontSize = 20, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 16, 0, 14) };
         panel.Children.Add(_timer);
         _status = new TextBlock { Text = "", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 0), Foreground = Brushes.DarkSlateGray };
 
-        var row = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 10) };
-        row.Children.Add(Command("+15 минут", () => ControlAsync("add", 15)));
-        row.Children.Add(Command("+30 минут", () => ControlAsync("add", 30)));
-        row.Children.Add(Command("Сбросить", () => ControlAsync("reset", 0)));
-        panel.Children.Add(row);
+        _commands.Children.Add(Command("Обновить", () => ControlAsync("status")));
+        _commands.Children.Add(Command("+15 минут", () => ControlAsync("add", 15)));
+        _commands.Children.Add(Command("+30 минут", () => ControlAsync("add", 30)));
+        _commands.Children.Add(Command("Сбросить", () => ControlAsync("reset")));
+        panel.Children.Add(_commands);
+
+        panel.Children.Add(new TextBlock { Text = "Ночной режим", FontSize = 17, FontWeight = FontWeights.SemiBold });
+        var schedule = new WrapPanel { Margin = new Thickness(0, 4, 0, 4) };
+        schedule.Children.Add(_curfewEnabled);
+        schedule.Children.Add(new Label { Content = "С", Target = _startHour, VerticalAlignment = VerticalAlignment.Center });
+        schedule.Children.Add(_startHour);
+        schedule.Children.Add(new Label { Content = "до", Target = _endHour, VerticalAlignment = VerticalAlignment.Center });
+        schedule.Children.Add(_endHour);
+        _saveCurfew = Command("Сохранить", () => ControlAsync("setCurfew"));
+        schedule.Children.Add(_saveCurfew);
+        panel.Children.Add(schedule);
+        _curfewHint.Margin = new Thickness(0, 0, 0, 12);
+        panel.Children.Add(_curfewHint);
+        _curfewEnabled.Checked += (_, _) => UpdateCurfewEditor();
+        _curfewEnabled.Unchecked += (_, _) => UpdateCurfewEditor();
+        _startHour.SelectionChanged += (_, _) => UpdateCurfewEditor();
+        _endHour.SelectionChanged += (_, _) => UpdateCurfewEditor();
+        ClearCurfew("Расписание появится после получения статуса.");
 
         var history = new Button { Content = "Открыть историю", FontSize = 16, Padding = new Thickness(10), Margin = new Thickness(0, 2, 0, 0) };
         history.Click += (_, _) => new HistoryWindow(_store, _config) { Owner = this }.ShowDialog();
@@ -86,11 +122,37 @@ public sealed class OnlineControlWindow : Window
         }
         foreach (PendingOnlineRequest pending in _server.Pending) AddRequest(pending);
         _server.RequestReceived += AddRequest;
-        _server.ClientDiscovered += host => Dispatcher.Invoke(() => _host.Text = host);
+        bool manualHost = false;
+        bool discovering = false;
+        _host.TextChanged += (_, _) =>
+        {
+            manualHost = !discovering && !string.IsNullOrWhiteSpace(_host.Text);
+            ClearCurfew("Нажмите «Обновить», чтобы получить расписание.");
+            _timer.Text = "Статус ещё не запрошен";
+        };
+        void OnDiscovered(string host) => Dispatcher.InvokeAsync(async () =>
+        {
+            if (_closed || _busy || manualHost || HasCurfewEdits || string.Equals(_host.Text.Trim(), host, StringComparison.Ordinal)) return;
+            discovering = true;
+            _host.Text = host;
+            discovering = false;
+            await ControlAsync("status");
+        });
+        _server.ClientDiscovered += OnDiscovered;
         panel.Children.Add(_status);
-        Content = panel;
-        Loaded += async (_, _) => await ControlAsync("status", 0);
-        Closed += (_, _) => _server.RequestReceived -= AddRequest;
+        Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Loaded += async (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(_host.Text))
+            {
+                _status.Foreground = Brushes.DarkSlateGray;
+                _status.Text = "Ищем компьютер ребёнка в локальной сети… Обычно это занимает до 10 секунд. " +
+                               "Если адрес не появился, введите IP или имя ПК вручную и нажмите любую команду.";
+                return;
+            }
+            await ControlAsync("status");
+        };
+        Closed += (_, _) => { _closed = true; _server.RequestReceived -= AddRequest; _server.ClientDiscovered -= OnDiscovered; };
     }
 
     private Button Command(string text, Func<Task> action)
@@ -100,23 +162,92 @@ public sealed class OnlineControlWindow : Window
         return button;
     }
 
-    private async Task ControlAsync(string action, int minutes)
+    private static ComboBox HourPicker(string name)
     {
+        var picker = new ComboBox
+        {
+            ItemsSource = Enumerable.Range(0, 24).Select(hour => $"{hour:D2}:00").ToArray(),
+            MinWidth = 72, FontSize = 15, VerticalAlignment = VerticalAlignment.Center,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(picker, name);
+        return picker;
+    }
+
+    private void ClearCurfew(string message)
+    {
+        _clientCurfew = null;
+        _curfewEnabled.IsChecked = false;
+        _startHour.SelectedIndex = _endHour.SelectedIndex = -1;
+        _curfewHint.Text = message;
+        UpdateCurfewEditor();
+    }
+
+    private void UpdateCurfewEditor()
+    {
+        bool editable = !_busy && _clientCurfew.HasValue;
+        var draft = EditedCurfew;
+        bool valid = !draft.Enabled || draft.Start != draft.End;
+        _curfewEnabled.IsEnabled = editable;
+        _startHour.IsEnabled = _endHour.IsEnabled = editable && draft.Enabled;
+        _saveCurfew.IsEnabled = editable && valid && HasCurfewEdits;
+        if (_clientCurfew.HasValue)
+        {
+            _curfewHint.Text = valid ? "По местному времени компьютера ребёнка." : "Выберите разные часы начала и окончания.";
+        }
+    }
+
+    private async Task ControlAsync(string action, int minutes = 0)
+    {
+        if (_busy || _closed) return;
+        var command = new OnlineControlCommand { Action = action, Minutes = minutes };
+        if (action == "setCurfew")
+        {
+            if (!_saveCurfew.IsEnabled) return;
+            (command.CurfewEnabled, command.CurfewStartHour, command.CurfewEndHour) = EditedCurfew;
+        }
+        _busy = true;
+        _host.IsEnabled = _commands.IsEnabled = false;
+        UpdateCurfewEditor();
         try
         {
             string host = _host.Text.Trim();
-            OnlineControlResult result = await HistoryClient.ControlAsync(
-                _config, host, new OnlineControlCommand { Action = action, Minutes = minutes }, CancellationToken.None);
-            _config.ClientHost = host;
-            _store.Save(_config);
+            OnlineControlResult result = await HistoryClient.ControlAsync(_config, host, command, CancellationToken.None);
+            if (_closed) return;
+            if (result.CurfewEnabled is bool enabled && result.CurfewStartHour is int start and >= 0 and <= 23 &&
+                result.CurfewEndHour is int end and >= 0 and <= 23)
+            {
+                bool keepEdits = HasCurfewEdits && !(action == "setCurfew" && result.Accepted);
+                _clientCurfew = (enabled, start, end);
+                if (!keepEdits)
+                {
+                    _curfewEnabled.IsChecked = enabled;
+                    _startHour.SelectedIndex = start;
+                    _endHour.SelectedIndex = end;
+                }
+            }
+            else
+            {
+                ClearCurfew("Для настройки ночного режима обновите TimeGuard на компьютере ребёнка.");
+            }
             _timer.Text = $"Осталось: {Format(result.RemainingSeconds)}";
-            _status.Foreground = Brushes.DarkSlateGray;
+            _status.Foreground = result.Accepted ? Brushes.DarkSlateGray : Brushes.Firebrick;
             _status.Text = result.Message;
+            if (_config.ClientHost != host)
+            {
+                _config.ClientHost = host;
+                _store.Save(_config);
+            }
         }
         catch (Exception ex)
         {
             _status.Foreground = Brushes.Firebrick;
             _status.Text = $"Не удалось связаться с клиентом: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+            _host.IsEnabled = _commands.IsEnabled = true;
+            UpdateCurfewEditor();
         }
     }
 
